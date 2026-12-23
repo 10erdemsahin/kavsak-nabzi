@@ -1,0 +1,4 @@
+# Konteynerde çalışan betikler ve yapılandırmalar Windows checkout sonrası da LF kalmalı
+* text=auto eol=lf
+*.png binary
+*.jar binary
