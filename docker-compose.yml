@@ -1,0 +1,204 @@
+# ---------------------------------------------------------------
+# Kavşak Nabzı – servis orkestrasyonu
+#   docker compose up --build      -> tüm sistemi başlatır ve varsayılan koşuyu çalıştırır
+#   docker compose --profile tools run --rm network-builder   -> OSM'den SUMO ağı üretir
+#   docker compose --profile tools run --rm analysis          -> karşılaştırma tablo/grafikleri
+# ---------------------------------------------------------------
+name: kavsak-nabzi
+
+x-kafka-env: &kafka-env
+  KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP}
+  TOPIC_RAW: ${TOPIC_RAW}
+  TOPIC_METRICS: ${TOPIC_METRICS}
+  TOPIC_DECISIONS: ${TOPIC_DECISIONS}
+  TOPIC_COMMANDS: ${TOPIC_COMMANDS}
+  TOPIC_EVENTS: ${TOPIC_EVENTS}
+
+x-sumo-volumes: &sumo-volumes
+  - ./config:/app/config:ro
+  - ./sumo/network:/sumo/network
+  - ./sumo/generated:/sumo/generated
+  - ./results:/data/results
+
+services:
+  # ---------------- Veri akışı ----------------
+  kafka:
+    image: apache/kafka:3.8.0
+    hostname: kafka
+    ports:
+      - "29092:29092"          # ana makineden erişim (localhost:29092)
+    environment:
+      CLUSTER_ID: "a2F2c2FrLW5hYnppLWthZmth"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+
+  kafka-init:
+    image: apache/kafka:3.8.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *kafka-env
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for t in $${TOPIC_RAW} $${TOPIC_METRICS} $${TOPIC_DECISIONS} $${TOPIC_COMMANDS} $${TOPIC_EVENTS}; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server $${KAFKA_BOOTSTRAP} \
+            --create --if-not-exists --topic $$t --partitions $${KAFKA_PARTITIONS} --replication-factor 1
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server $${KAFKA_BOOTSTRAP} --list
+    restart: "no"
+
+  # ---------------- Analiz katmanı ----------------
+  spark:
+    build: ./spark
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *kafka-env
+      SPARK_WINDOW: ${SPARK_WINDOW}
+      SPARK_SLIDE: ${SPARK_SLIDE}
+      SPARK_WATERMARK: ${SPARK_WATERMARK}
+      SPARK_TRIGGER: ${SPARK_TRIGGER}
+      CHECKPOINT_DIR: /checkpoints/metrics
+    volumes:
+      - spark-checkpoints:/checkpoints
+    ports:
+      - "4040:4040"            # Spark UI
+    restart: unless-stopped
+
+  # ---------------- Kontrol katmanı ----------------
+  decision-service:
+    build: ./decision
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *kafka-env
+      CONFIG_DIR: /app/config
+    volumes:
+      - ./config:/app/config:ro
+    restart: unless-stopped
+
+  # ---------------- Depolama ve görselleştirme ----------------
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *kafka-env
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+      - clickhouse-data:/var/lib/clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/kavsak-nabzi.json
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+
+  # ---------------- Simülasyon ----------------
+  sumo-bridge:
+    build: ./sumo
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      spark:
+        condition: service_started
+      decision-service:
+        condition: service_started
+      clickhouse:
+        condition: service_healthy
+    environment:
+      <<: *kafka-env
+      CONFIG_DIR: /app/config
+      SUMO_DIR: /sumo
+      GENERATED_DIR: /sumo/generated
+      RESULTS_DIR: /data/results
+      SCENARIO: ${SCENARIO}
+      SEED: ${SEED}
+      CONTROL_MODE: ${CONTROL_MODE}
+      SIM_DURATION: ${SIM_DURATION}
+      REAL_TIME_FACTOR: ${REAL_TIME_FACTOR}
+    volumes: *sumo-volumes
+    restart: "no"
+
+  # ---------------- Araçlar (profile: tools) ----------------
+  network-builder:
+    build: ./sumo
+    profiles: ["tools"]
+    environment:
+      CONFIG_DIR: /app/config
+      SUMO_DIR: /sumo
+    volumes: *sumo-volumes
+    entrypoint: ["python", "/app/build_network.py"]
+
+  demand-generator:
+    build: ./sumo
+    profiles: ["tools"]
+    environment:
+      CONFIG_DIR: /app/config
+      SUMO_DIR: /sumo
+      GENERATED_DIR: /sumo/generated
+    volumes: *sumo-volumes
+    entrypoint: ["python", "/app/generate_demand.py"]
+
+  analysis:
+    build: ./analysis
+    profiles: ["tools"]
+    environment:
+      RESULTS_DIR: /data/results
+    volumes:
+      - ./results:/data/results
+
+volumes:
+  spark-checkpoints:
+  clickhouse-data:

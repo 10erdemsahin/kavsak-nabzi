@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Üretilen senaryo dosyaları (tohumdan yeniden üretilebilir)
+sumo/generated/*
+!sumo/generated/.gitkeep
+
+# Ham OSM indirmesi (net.net.xml depoda tutulur)
+sumo/network/map.osm.xml
+
+# Koşu çıktıları – sadece özet tablolar ve grafikler depoya girer
+results/*
+!results/.gitkeep
+!results/summary/
+!results/summary/**
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
