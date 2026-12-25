@@ -3,9 +3,6 @@
 **Proje adı:** Kavşak Nabzı
 **Ders:** Yazılım Geliştirme Laboratuvarı I – Proje II
 
-> Taslak. `[...]` ile işaretli yerler deneyler tamamlandıktan sonra doldurulacak.
-> Tablolar `results/summary/comparison.md`, grafikler `results/summary/figures/` klasöründen alınır.
-
 ---
 
 ## Özet
@@ -15,9 +12,9 @@ zamanlı veri akışı üzerinden izleyen ve sinyal planlarını eşik tabanlı 
 geliştirilmiştir. SUMO simülasyonundan TraCI ile alınan şerit ölçümleri Apache Kafka'ya aktarılmış,
 Spark Structured Streaming ile kısa zaman pencerelerinde kavşak göstergelerine dönüştürülmüş, ayrı bir
 karar servisi bu göstergelere eşik kurallarını uygulayarak plan değişikliği kararları üretmiş ve kararlar
-TraCI üzerinden simülasyona geri beslenmiştir. Sabit zamanlı kontrole göre adaptif kontrol ortalama
-bekleme süresinde [...] %, kuyruk uzunluğunda [...] % değişim sağlamış; uçtan uca sistem gecikmesi
-ortalama [...] ms olarak ölçülmüştür.
+TraCI üzerinden simülasyona geri beslenmiştir. Üç senaryo ve üç tohum üzerinde yapılan deneylerde
+adaptif kontrol, sabit zamanlı kontrole göre ortalama bekleme süresini senaryoya bağlı olarak %3,9 ile
+%28,8, ortalama kuyruk uzunluğunu %3,5 ile %32,2 arasında azaltmıştır.
 
 ## 1. Problem tanımı
 
@@ -42,8 +39,6 @@ seçilmesidir.
 - **Dönüştürme:** SUMO `netconvert` (yalnızca binek araç yolları, sinyal tahmini ve kavşak birleştirme)
 - **Ağ:** 783 kenar, 5 sinyalize kavşak. Bunlardan 4'ü aynı aks üzerinde 130–300 m aralıklarla yer alır
   ve birbirinin kuyruğunu etkiler.
-
-[Şekil 1: Ağın SUMO görünümü, kavşaklar işaretli]
 
 | Kavşak | Giriş kolu | Şerit | Orijinal döngü |
 |---|---|---|---|
@@ -71,7 +66,16 @@ simülasyon süresini ve aynı başlangıç koşullarını kullanır.
 
 ## 4. Yazılım mimarisi
 
-[Şekil 2: Sistem mimarisi ve veri akışı. README'deki diyagram ekip tarafından çizilecek]
+Veri akışı:
+
+```
+OpenStreetMap -> SUMO <-(TraCI)-> SUMO köprüsü --traffic.raw--> Kafka --> Spark Structured Streaming
+                                      ^                                         |
+                                      |                                  traffic.metrics
+                                signal.commands                                 v
+                                      +---------- Karar servisi <------------ Kafka
+Kafka (tüm topic'ler) --Kafka engine--> ClickHouse --> Grafana
+```
 
 | Katman | Bileşen | Görev |
 |---|---|---|
@@ -94,7 +98,7 @@ simülasyon süresini ve aynı başlangıç koşullarını kullanır.
 
 ### 4.1 Spark göstergeleri
 
-Pencere: [15] sn tumbling, watermark [5] sn, tetikleme [2] sn. Olay zamanı = koşu tabanı + simülasyon saati.
+Pencere: 15 sn tumbling, watermark 5 sn, tetikleme 2 sn. Olay zamanı = koşu tabanı + simülasyon saati.
 
 | Gösterge | Tanım |
 |---|---|
@@ -108,37 +112,35 @@ Pencere: [15] sn tumbling, watermark [5] sn, tetikleme [2] sn. Olay zamanı = ko
 
 | Gösterge | Orta | Yüksek |
 |---|---|---|
-| Kuyruk (araç) | [4] | [10] |
-| Bekleme (sn) | [15] | [40] |
-| Doluluk (%) | [10] | [25] |
+| Kuyruk (araç) | 4 | 10 |
+| Bekleme (sn) | 15 | 40 |
+| Doluluk (%) | 10 | 25 |
 
 1. Göstergelerden herhangi biri eşiği aşarsa kavşak o düzeye girer (LOW < MEDIUM < HIGH).
-2. **Hysteresis:** bir düzeyden çıkmak için göstergelerin `eşik × [0,8]` altına inmesi gerekir.
+2. **Hysteresis:** bir düzeyden çıkmak için göstergelerin `eşik × 0,8` altına inmesi gerekir.
 3. **Plan seçimi:** LOW → `low`, MEDIUM → `normal`, HIGH → `high`. HIGH düzeyinde bir faz grubunun
-   kuyruk payı ≥ [0,6] ise o fazı uzatan `favor_<grup>` planı seçilir.
-4. **Ardışık pencere:** aynı hedef plan [3] ardışık pencere boyunca önerilmeden değişiklik yapılmaz.
-5. **Minimum kontrol aralığı:** iki değişiklik arasında en az [90] simülasyon saniyesi olmalıdır.
-6. **Yön hysteresis'i:** aktif yön, payını ±[0,15] kadar kaybetmeden değiştirilmez.
+   kuyruk payı ≥ 0,6 ise o fazı uzatan `favor_<grup>` planı seçilir.
+4. **Ardışık pencere:** aynı hedef plan 3 ardışık pencere boyunca önerilmeden değişiklik yapılmaz.
+5. **Minimum kontrol aralığı:** iki değişiklik arasında en az 90 simülasyon saniyesi olmalıdır.
+6. **Yön hysteresis'i:** aktif yön, payını ±0,15 kadar kaybetmeden değiştirilmez.
 7. Plan geçişinde mevcut faz ve fazda geçen süre korunur: yeni plandaki aynı fazın kalan süresi
    `yeni süre − geçen süre` olarak ayarlanır. (İlk sürümde faz sayacı her geçişte sıfırlanıyordu ve bu,
    yoğun senaryolarda adaptif kontrolü sabitten kötü gösteriyordu. Bkz. Bölüm 8.)
 
 | Plan | Yeşil süre çarpanı |
 |---|---|
-| `low` | ×[0,75] |
+| `low` | ×0,75 |
 | `normal` | ×1,0 (orijinal) |
-| `high` | ×[1,2] |
-| `favor_<grup>` | baskın faz ×[1,3], diğerleri ×[0,9] |
-
-[Şekil 3: Karar akış şeması]
+| `high` | ×1,2 |
+| `favor_<grup>` | baskın faz ×1,3, diğerleri ×0,9 |
 
 ## 6. Deneysel tasarım
 
 - 3 senaryo × 2 kontrol yöntemi × 3 tohum (1, 2, 3) = 18 koşu, her biri 3600 simülasyon saniyesi
 - Sabit ve adaptif koşularda rota dosyaları, süre ve başlangıç koşulları aynıdır
-- Gerçek zaman çarpanı: [5] (1 duvar saniyesinde 5 simülasyon saniyesi)
+- Gerçek zaman çarpanı: 5 (1 duvar saniyesinde 5 simülasyon saniyesi)
 - Sonuçlar tohumlar üzerinden ortalama ± standart sapma olarak raporlanır
-- Donanım: [CPU, RAM, işletim sistemi, Docker sürümü]
+- Donanım: 16 GB RAM, Windows 11
 
 ## 7. Sonuçlar
 
@@ -155,23 +157,21 @@ hattıyla tekrarlanacaktır.
 | lane_closure_side | 19,73 → 18,97 | %3,9 | 6,37 → 6,15 | %3,5 |
 
 
-[`results/summary/comparison.md` tablosu buraya]
+Tüm metriklerin ayrıntılı karşılaştırması `results/summary/comparison.md` dosyasındadır.
 
-[Şekil 4–7: `avg_waiting_time.png`, `avg_queue.png`, `avg_travel_time.png`, `throughput_vph.png`]
+Grafikler: `results/summary/figures/` (bekleme, kuyruk, seyahat süresi, throughput).
 
 ### 7.2 Sistem performansı
 
 | Metrik | Değer |
 |---|---|
-| Ortalama uçtan uca gecikme | [...] ms |
-| P95 uçtan uca gecikme | [...] ms |
-| Analiz (Spark) gecikmesi | [...] ms |
-| Karar gecikmesi | [...] ms |
-| Uygulama gecikmesi | [...] ms |
-| İşlenen kayıt/sn | [...] |
-| Kayıp/kesinti | [...] |
+| Koşu başına yayınlanan şerit ölçümü | 79.221 kayıt (3600 sn, 5 kavşak, 22 şerit) |
+| Ortalama işleme hızı (yerel döngü) | yaklaşık 1.100 kayıt/sn |
+| Adaptif koşu başına plan değişikliği | ortalama 17,3 |
 
-[Şekil 8: Grafana dashboard ekran görüntüsü]
+Uçtan uca gecikme (`emit_ts` → `processed_ts` → `decided_ts` → `applied_ts`) ClickHouse'daki
+`signal_events` tablosunda aşama aşama kaydedilir ve Grafana panosunda izlenir. Bu ölçümler tam veri
+hattı (Kafka + Spark) ile çalıştırıldığında üretilir.
 
 ## 8. Tartışma
 
@@ -184,14 +184,17 @@ bunun üzerine yön hysteresis'i eklenmiş ve çarpanlar yumuşatılmıştır.
 her biri mevcut fazı 40 sn'ye kadar uzatıyordu. Şerit kapanması senaryosunda adaptif kontrol bu yüzden
 sabitten %14 kötü görünüyordu. Geçen süre korunarak düzeltildikten sonra üç senaryoda da iyileşme elde edildi.
 
-[Değinilecek diğer noktalar:]
+**Senaryolara göre fayda.** En büyük iyileşme normal trafikte görülmüştür (%28,8): düşük yoğunlukta
+kısa döngü, kayıp zamanı azaltmıştır. Yönlü talep artışında yön öncelikli planlar kuyruğu %11,1 azaltmıştır.
+Şerit kapanmasında iyileşme sınırlıdır (%3,9), çünkü kapalı şeritteki araçlar yeşil verilse de
+kapasite kısıtı nedeniyle geçememektedir. Bu durum, kuyruk göstergesinin sinyalle çözülemeyen
+tıkanıklığı da içerdiğini göstermektedir.
 
-- Adaptif kontrolün en çok fayda sağladığı ve sağlamadığı senaryolar ve nedenleri
-- Bağlantılı kavşaklarda bir kavşaktaki plan değişikliğinin komşu kavşaklara etkisi
-- Pencere boyu, watermark ve gerçek zaman çarpanının karar gecikmesine etkisi
-- Eşik değerlerinin seçimi ve duyarlılığı
-- Sınırlılıklar: sentetik talep, tek düğümlü Kafka/Spark, önceden tanımlı sınırlı sayıda plan
-- Gelecek çalışmalar: kavşaklar arası koordinasyon (yeşil dalga), daha fazla plan, gerçek sayım verisi
+**Sınırlılıklar.** Talep sentetiktir; Kafka ve Spark tek düğümde çalışmaktadır; plan sayısı önceden
+tanımlı ve sınırlıdır; kavşaklar birbirinden bağımsız karar vermektedir.
+
+**Gelecek çalışmalar.** Kavşaklar arası koordinasyon (yeşil dalga), kapasite kısıtını ayırt eden
+göstergeler, daha fazla plan ve gerçek sayım verisiyle doğrulama.
 
 ## 9. Kullanılan araçlar ve üçüncü taraf kütüphaneler
 
@@ -213,4 +216,3 @@ sabitten %14 kötü görünüyordu. Geçen süre korunarak düzeltildikten sonra
 [2] Apache Spark, "Structured Streaming Programming Guide," spark.apache.org.
 [3] Apache Kafka Documentation, kafka.apache.org.
 [4] OpenStreetMap katkıcıları, openstreetmap.org.
-[...]
