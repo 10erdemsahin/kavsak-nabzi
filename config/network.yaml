@@ -1,0 +1,75 @@
+# ---------------------------------------------------------------
+# Kavşak Nabzı – ağ, plan ve eşik yapılandırması
+# SUMO köprüsü, senaryo üretici ve karar servisi bu dosyayı okur.
+# Farklı bir trafik ağı için yalnızca bu dosyayı değiştirmek yeterlidir.
+# ---------------------------------------------------------------
+
+network:
+  name: izmit-merkez
+  osm:
+    # [güney, batı, kuzey, doğu] – OpenStreetMap'ten indirilecek alan
+    bbox: [40.7605, 29.9150, 40.7690, 29.9400]
+    # Sırayla denenir; ilk başarılı kaynak kullanılır ({bbox} = batı,güney,doğu,kuzey)
+    download_urls:
+      - https://overpass-api.de/api/map?bbox={bbox}
+      - https://api.openstreetmap.org/api/0.6/map?bbox={bbox}
+  # Yollar SUMO_DIR (konteynerde /sumo) klasörüne göredir
+  osm_file: network/map.osm.xml
+  net_file: network/net.net.xml
+  # İzlenecek ve kontrol edilecek sinyalize kavşak ID'leri.
+  # Boş liste => ağdaki tüm sinyalize kavşaklar kullanılır.
+  # ID'leri görmek için: docker compose run --rm network-builder --list
+  tls_ids: []
+  min_tls: 3
+
+simulation:
+  step_length: 1.0        # sn
+  duration: 3600          # simülasyon süresi (sn)
+  sample_interval: 1      # kaç simülasyon saniyesinde bir ölçüm yayınlanır
+  real_time_factor: 5     # 1 duvar-saniyesinde kaç simülasyon saniyesi (0 = olabildiğince hızlı)
+  time_to_teleport: 300
+
+# Önceden tanımlı sinyal planları. Köprü, SUMO'daki orijinal programdan
+# yeşil fazların süresini ölçekleyerek bu planları üretir; faz yapısı aynı kalır.
+plans:
+  default: normal
+  min_green: 5
+  definitions:
+    low:
+      green_scale: 0.75
+      description: Kısa döngü – düşük yoğunluk
+    normal:
+      green_scale: 1.0
+      description: Orijinal sabit zamanlı plan
+    high:
+      green_scale: 1.2
+      description: Uzun yeşil – yüksek yoğunluk
+      # İsteğe bağlı: faz bazında ölçek (faz indeksi: çarpan)
+      # phase_scale: {0: 1.8, 2: 1.2}
+  level_to_plan:
+    LOW: low
+    MEDIUM: normal
+    HIGH: high
+  # Yön öncelikli planlar: HIGH düzeyinde kuyruk tek bir yeşil faz grubunda
+  # toplanmışsa (pay >= dominance_ratio) 'high' yerine o fazı uzatan
+  # 'favor_<grup>' planı seçilir. Grup = kavşağın j. yeşil fazı.
+  directional:
+    enabled: true
+    boost: 1.3            # baskın fazın yeşil süresi çarpanı
+    reduce: 0.9           # diğer yeşil fazların çarpanı
+    dominance_ratio: 0.6  # baskın grubun toplam kuyruktaki payı
+    switch_margin: 0.15   # yön hysteresis'i (salınımı önler)
+    max_groups: 4
+
+# Eşik tabanlı kontrol (makine öğrenmesi yok).
+# Göstergelerden biri eşiği aşarsa kavşak o yoğunluk düzeyine girer.
+thresholds:
+  queue_avg:     { medium: 4,  high: 10 }   # kavşak başına ortalama duran araç
+  waiting_avg:   { medium: 15, high: 40 }   # araç başına ortalama bekleme (sn)
+  occupancy_avg: { medium: 10, high: 25 }   # ortalama şerit doluluğu (%)
+  # Hysteresis: bir düzeyden çıkmak için gösterge eşik*oran altına düşmeli
+  hysteresis_ratio: 0.8
+  # Plan değişikliği için aynı düzeyin sürmesi gereken ardışık pencere sayısı
+  consecutive_windows: 3
+  # İki plan değişikliği arasındaki en kısa süre (simülasyon sn)
+  min_control_interval: 90
