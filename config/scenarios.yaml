@@ -1,0 +1,51 @@
+# ---------------------------------------------------------------
+# Trafik senaryoları
+# Her senaryo aynı ağda, aynı tohumla hem sabit zamanlı hem adaptif
+# kontrolle çalıştırılır. Talep sentetiktir ve tohumdan yeniden üretilir.
+#
+# Kenar seçimi:
+#   edge: "<sumo_edge_id>"   -> belirli bir kenar
+#   edge: auto_main          -> hedef kavşağın en çok şeritli giriş kolu
+#   edge: auto_side          -> hedef kavşağın en az şeritli giriş kolu
+#   tls:  "<tls_id>" | auto  -> hedef kavşak (auto = izlenen ilk kavşak)
+# ---------------------------------------------------------------
+
+defaults:
+  fringe_factor: 5        # yolculukların ağ kenarından başlama eğilimi
+  min_distance: 250       # m, çok kısa yolculukları ele
+  destinations: 3         # ek akışlar için seçilen hedef kenar sayısı
+
+scenarios:
+  normal:
+    description: Normal trafik – sabit taban talep
+    base_period: 2.5      # randomTrips -p : her 2.5 sn'de bir yolculuk
+    events: []
+
+  directional_surge:
+    description: Ana yönde ani talep artışı (15.–35. dakika)
+    base_period: 2.5
+    events:
+      - type: flow
+        tls: auto
+        edge: auto_main
+        begin: 900
+        end: 2100
+        vehs_per_hour: 900
+
+  lane_closure_side:
+    description: Ana kolda tek şerit kapanması + yan yoldan yüksek katılım
+    base_period: 2.5
+    events:
+      - type: lane_closure
+        tls: auto
+        edge: auto_main
+        begin: 600
+        end: 2700
+        # Kenar tek şeritliyse kapatmak yerine hız bu değere düşürülür (m/s)
+        fallback_speed: 3.0
+      - type: flow
+        tls: auto
+        edge: auto_side
+        begin: 600
+        end: 2700
+        vehs_per_hour: 500
